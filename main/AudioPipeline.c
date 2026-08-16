@@ -472,3 +472,22 @@ void player_pipeline_write_play_buffer_flag(player_pipeline_handle_t player_pipe
     qitem.size = 4;
     xQueueSend(player_pipeline->thread_data->audio_queue, &qitem, 0);
 };
+
+
+/*
+ * Empties the playback queue immediately, freeing each pending buffer the
+ * same way the poll callback does (so no leak, no double-free). Used by the
+ * interrupt button to make the speaker go quiet at once instead of draining
+ * whatever the assistant already sent.
+ */
+void player_pipeline_flush(player_pipeline_handle_t player_pipeline)
+{
+    queue_item qitem = {0};
+    while (xQueueReceive(player_pipeline->thread_data->audio_queue, &qitem, 0)) {
+        if (qitem.buffer != (unsigned char *)(&play_buffer_flag)) {
+            audio_free(qitem.buffer);
+        }
+    }
+    /* Re-arm the initial buffering delay so the next reply starts cleanly. */
+    player_pipeline->thread_data->play_packet_count = play_buffer_flag;
+}

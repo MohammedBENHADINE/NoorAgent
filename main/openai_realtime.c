@@ -255,3 +255,22 @@ void openai_realtime_start(void)
     xTaskCreatePinnedToCore(mic_task, "mic_uplink", 8192, NULL, 10, NULL, 1);
     ESP_LOGI(TAG, "started: %s", uri);
 }
+
+void openai_realtime_interrupt(void)
+{
+    /* a) tell the model to stop generating the current reply */
+    ws_send_json("{\"type\":\"response.cancel\"}");
+ 
+    /* b) drop any of its speech already queued -> speaker silent immediately */
+    if (s_play) {
+        player_pipeline_flush(s_play);
+    }
+ 
+    /* c) clear the input buffer so your next words start a clean turn */
+    ws_send_json("{\"type\":\"input_audio_buffer.clear\"}");
+ 
+    /* reset playback pacing clock (see enqueue_playback) */
+    s_play_until_us = 0;
+ 
+    ESP_LOGI(TAG, "interrupted - listening");
+}
