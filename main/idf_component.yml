@@ -1,0 +1,6 @@
+## IDF Component Manager Manifest File
+dependencies:
+  joltwallet/littlefs: "==1.14.5"
+  espressif/esp_websocket_client: "^1.2.3"
+  idf:
+    version: ">=4.1.0"

@@ -1,0 +1,3 @@
+build/
+managed_*/
+.vscode/
