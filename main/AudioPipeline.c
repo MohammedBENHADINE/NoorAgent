@@ -491,3 +491,14 @@ void player_pipeline_flush(player_pipeline_handle_t player_pipeline)
     /* Re-arm the initial buffering delay so the next reply starts cleanly. */
     player_pipeline->thread_data->play_packet_count = play_buffer_flag;
 }
+
+/* Set speaker volume 0..100 on the ES8311 DAC via the audio HAL. */
+void audio_codec_set_volume(int vol)
+{
+    if (vol < 0)   vol = 0;
+    if (vol > 100) vol = 100;
+    audio_board_handle_t board = audio_board_get_handle();
+    if (board && board->audio_hal) {
+        audio_hal_set_volume(board->audio_hal, vol);
+    }
+}

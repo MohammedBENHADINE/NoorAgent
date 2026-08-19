@@ -24,6 +24,7 @@
 #include "AudioPipeline.h"
 #include "app_config.h"
 #include "openai_realtime.h"
+#include "ui_code/noor_face.h"
 
 static const char *TAG = "OPENAI_RT";
 
@@ -45,6 +46,18 @@ static char    *s_rx_buf;
 static size_t   s_rx_len;
 static volatile bool s_session_ready = false;
 static int64_t  s_play_until_us = 0;           /* pacing of player queue      */
+
+/* After a barge-in we cancel the reply, but the server may have already sent
+ * a burst of audio deltas that are still queued for us to process. Without
+ * this flag those stale deltas keep re-filling the player right after we
+ * flush it, so the assistant "resumes" ~1 s later. s_drop_audio makes us
+ * discard all assistant audio until a genuinely new response starts. */
+static volatile bool s_drop_audio      = false;
+/* True while the model is actively generating a reply (between the first
+ * audio delta / response.created and response.done). Used to keep the face
+ * in SPEAKING until the *played* audio has actually drained, rather than
+ * dropping to idle the instant response.done arrives (audio is still queued). */
+static volatile bool s_response_active = false;
 
 /* ---------------- helpers ---------------- */
 
@@ -89,6 +102,7 @@ static void enqueue_playback(const uint8_t *pcm_alaw, size_t len)
         s_play_until_us = now;
     }
     for (size_t off = 0; off < len; off += PLAYER_CHUNK_BYTES) {
+        if (s_drop_audio) return;   /* barge-in: stop feeding the player mid-buffer */
         size_t n = (len - off) < PLAYER_CHUNK_BYTES ? (len - off) : PLAYER_CHUNK_BYTES;
         player_pipeline_write(s_play, (char *)pcm_alaw + off, n);
         s_play_until_us += 20 * 1000; /* each chunk is 20 ms */
@@ -113,6 +127,9 @@ static void handle_server_event(const char *json, size_t len)
     const char *t = type->valuestring;
 
     if (strcmp(t, "response.output_audio.delta") == 0) {
+        if (s_drop_audio) { cJSON_Delete(root); return; }  /* stale audio after barge-in */
+        s_response_active = true;
+        noor_face_set_state(NOOR_FACE_SPEAKING);      /* assistant is talking */
         const cJSON *delta = cJSON_GetObjectItem(root, "delta");
         if (cJSON_IsString(delta)) {
             size_t b64len = strlen(delta->valuestring);
@@ -132,12 +149,29 @@ static void handle_server_event(const char *json, size_t len)
         send_session_update();
     } else if (strcmp(t, "session.updated") == 0) {
         s_session_ready = true;
+        s_drop_audio = false;
+        noor_face_set_state(NOOR_FACE_IDLE);          /* connected, waiting */
         ESP_LOGI(TAG, "session ready - start talking!");
+    } else if (strcmp(t, "response.created") == 0) {
+        /* a genuinely new reply is starting -> stop dropping audio */
+        s_drop_audio = false;
+        s_response_active = true;
     } else if (strcmp(t, "input_audio_buffer.speech_started") == 0) {
+        s_drop_audio = false;                         /* new user turn */
+        noor_face_set_state(NOOR_FACE_LISTENING);     /* user is talking */
         ESP_LOGI(TAG, "[user speaking]");
     } else if (strcmp(t, "input_audio_buffer.speech_stopped") == 0) {
+        noor_face_set_state(NOOR_FACE_THINKING);      /* awaiting the reply */
         ESP_LOGI(TAG, "[user stopped, waiting for reply]");
     } else if (strcmp(t, "response.done") == 0) {
+        /* Response finished generating, but queued audio may still be playing.
+         * Only drop straight to idle if no audio ever arrived (e.g. THINKING);
+         * otherwise stay SPEAKING and let mic_task flip to idle once the
+         * player has actually drained. */
+        s_response_active = false;
+        if (noor_face_get_state() == NOOR_FACE_THINKING) {
+            noor_face_set_state(NOOR_FACE_IDLE);
+        }
         ESP_LOGI(TAG, "[response complete]");
     } else if (strcmp(t, "error") == 0) {
         char *s = cJSON_PrintUnformatted(root);
@@ -160,6 +194,7 @@ static void ws_event_handler(void *arg, esp_event_base_t base, int32_t event_id,
     case WEBSOCKET_EVENT_DISCONNECTED:
         ESP_LOGW(TAG, "websocket disconnected");
         s_session_ready = false;
+        noor_face_set_state(NOOR_FACE_DISCONNECTED);
         break;
     case WEBSOCKET_EVENT_DATA:
         /* Text frames (op 0x1) carry JSON; frames may arrive fragmented:
@@ -206,6 +241,15 @@ static void mic_task(void *arg)
             if (r > 0) got += r;
             else vTaskDelay(pdMS_TO_TICKS(5));
         }
+
+        /* Once the reply has finished generating AND all queued audio has
+         * actually played out, drop the face from speaking back to idle.
+         * (~100 ms cadence, this loop.) */
+        if (noor_face_get_state() == NOOR_FACE_SPEAKING && !s_response_active &&
+            s_play_until_us != 0 && esp_timer_get_time() >= s_play_until_us) {
+            noor_face_set_state(NOOR_FACE_IDLE);
+        }
+
         if (!s_session_ready) continue;   /* keep draining mic, send nothing */
 
         size_t b64len = 0;
@@ -258,19 +302,28 @@ void openai_realtime_start(void)
 
 void openai_realtime_interrupt(void)
 {
+    /* Start discarding assistant audio *first*, so any deltas still queued in
+     * the websocket task are dropped instead of re-filling the player after
+     * the flush below (that was the "resumes after ~1 s" bug). Cleared again
+     * on response.created / speech_started. */
+    s_drop_audio = true;
+    s_response_active = false;
+
     /* a) tell the model to stop generating the current reply */
     ws_send_json("{\"type\":\"response.cancel\"}");
- 
+
     /* b) drop any of its speech already queued -> speaker silent immediately */
     if (s_play) {
         player_pipeline_flush(s_play);
     }
- 
+
     /* c) clear the input buffer so your next words start a clean turn */
     ws_send_json("{\"type\":\"input_audio_buffer.clear\"}");
- 
+
     /* reset playback pacing clock (see enqueue_playback) */
     s_play_until_us = 0;
- 
+
+    noor_face_set_state(NOOR_FACE_IDLE);   /* stop lip-sync; VAD flips to LISTENING on next speech */
+
     ESP_LOGI(TAG, "interrupted - listening");
 }

@@ -27,6 +27,10 @@ int player_pipeline_write(player_pipeline_handle_t,char *buffer, int buf_size);
 void player_pipeline_write_play_buffer_flag(player_pipeline_handle_t player_pipeline);
 void player_pipeline_flush(player_pipeline_handle_t player_pipeline);
 
+/* Set speaker volume 0..100 (ES8311 DAC via the audio HAL). Safe to call
+ * from the LVGL/GUI task (used by the on-screen volume slider). */
+void audio_codec_set_volume(int vol);
+
 #ifdef __cplusplus
 }
 #endif
