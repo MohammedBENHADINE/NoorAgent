@@ -1,11 +1,11 @@
 #pragma once
 
 /* ======== Wi-Fi (hardcoded for now; move to NVS in Phase 3) ======== */
-//#define APP_WIFI_SSID       "Med_Ben_EXT"
-#define APP_WIFI_SSID       "ALHN-B6F9" 
+#define APP_WIFI_SSID       "Med_Ben_EXT"
+//#define APP_WIFI_SSID       "ALHN-B6F9" 
 
-//#define APP_WIFI_PASSWORD   "CD561124"
-#define APP_WIFI_PASSWORD   "mnQ8dkeP28"
+#define APP_WIFI_PASSWORD   "CD561124"
+//#define APP_WIFI_PASSWORD   "mnQ8dkeP28"
 
 /* ======== OpenAI Realtime API ======== */
 #define OPENAI_API_KEY      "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"

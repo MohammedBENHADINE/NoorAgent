@@ -12,7 +12,11 @@ set(ENV{QMSD_8MS_PATH} ./qmsd-esp32-bsp)
 # endif()
 
 if(NOT DEFINED ENV{ADF_PATH})
-    set(ENV{ADF_PATH} "~/esp/esp-adf")
+    if(WIN32)
+        set(ENV{ADF_PATH} "C:/Espressif/frameworks/esp-adf-v2.7")
+    else()
+        set(ENV{ADF_PATH} "~/esp/esp-adf")
+    endif()
 endif()
 
 include($ENV{ADF_PATH}/CMakeLists.txt)
