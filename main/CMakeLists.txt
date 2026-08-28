@@ -17,7 +17,7 @@ file(GLOB_RECURSE SOURCES_C *.c)
 file(GLOB_RECURSE SOURCES_CPP *.cpp)
 
 idf_component_register(
-    SRCS ${SOURCES_C} ${SOURCES_CPP} 
+    SRCS ${SOURCES_C} ${SOURCES_CPP}
     INCLUDE_DIRS "." )
 
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fPIC -Wno-unused-variable -Wfatal-errors -Wno-incompatible-pointer-types -Wno-int-conversion -Wno-format -Wno-implicit-function-declaration -Wno-pointer-sign -Wno-double-promotion  -Wno-unused-value -Wno-switch -Wno-return-type -g -O3")  

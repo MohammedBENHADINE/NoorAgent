@@ -19,6 +19,7 @@
 
 #include "wifi.h"
 #include "openai_realtime.h"
+#include "noor_control.h"
 
 #define TAG "AGENTFW"
 
@@ -98,4 +99,9 @@ void app_main(void)
 
     ESP_LOGI(TAG, "[4] OpenAI Realtime");
     openai_realtime_start();
+
+    /* 5. Control plane (personas / hub status). Non-blocking: just spawns a
+     * task, so a slow/down hub never delays boot. See noor_control.c. */
+    ESP_LOGI(TAG, "[5] Control plane");
+    noor_control_start();
 }

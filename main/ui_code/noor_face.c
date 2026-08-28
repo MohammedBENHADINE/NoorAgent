@@ -22,8 +22,8 @@
 #include <stdint.h>
 
 #include "noor_face.h"
+#include "noor_shade.h"
 #include "openai_realtime.h"
-#include "AudioPipeline.h"    /* audio_codec_set_volume() */
 
 /* SquareLine bitmap fonts already compiled into the app (declared in ui.h). */
 LV_FONT_DECLARE(ui_font_Font32);
@@ -60,7 +60,6 @@ static lv_obj_t *s_bar[5];
 static lv_obj_t *s_ring[2];
 static lv_obj_t *s_dot[3];
 static lv_obj_t *s_zzz;
-static lv_obj_t *s_vol_icon, *s_vol_pct;
 static lv_timer_t *s_timer;
 
 /* ---- state ---- */
@@ -391,70 +390,27 @@ static void face_click_cb(lv_event_t *e)
     openai_realtime_interrupt();   /* tap-anywhere barge-in */
 }
 
-/* ---- volume slider (its own touch zone; dragging it never barges in) ---- */
-#define VOL_DEFAULT 75
-
-static void vol_changed_cb(lv_event_t *e)
-{
-    lv_obj_t *sl = lv_event_get_target(e);
-    int v = lv_slider_get_value(sl);
-    audio_codec_set_volume(v);
-    if (s_vol_pct)  lv_label_set_text_fmt(s_vol_pct, "%d", v);
-    if (s_vol_icon) lv_label_set_text(s_vol_icon,
-                        v == 0 ? LV_SYMBOL_MUTE
-                               : (v <= 45 ? LV_SYMBOL_VOLUME_MID : LV_SYMBOL_VOLUME_MAX));
-}
-
-static void build_volume(lv_obj_t *parent)
-{
-    s_vol_icon = lv_label_create(parent);
-    lv_label_set_text(s_vol_icon, LV_SYMBOL_VOLUME_MAX);
-    lv_obj_set_style_text_color(s_vol_icon, lv_color_hex(COL_ACTIVE), 0);
-    lv_obj_set_pos(s_vol_icon, 28, 400);
-
-    lv_obj_t *sl = lv_slider_create(parent);
-    lv_obj_set_size(sl, 168, 8);
-    lv_obj_set_pos(sl, 62, 404);
-    lv_slider_set_range(sl, 0, 100);
-    lv_slider_set_value(sl, VOL_DEFAULT, LV_ANIM_OFF);
-    lv_obj_clear_flag(sl, LV_OBJ_FLAG_SCROLLABLE);
-    /* track */
-    lv_obj_set_style_bg_color(sl, lv_color_hex(0x0e2c1a), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(sl, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_radius(sl, 5, LV_PART_MAIN);
-    lv_obj_set_style_border_width(sl, 0, LV_PART_MAIN);
-    /* filled indicator */
-    lv_obj_set_style_bg_color(sl, lv_color_hex(COL_ACTIVE), LV_PART_INDICATOR);
-    lv_obj_set_style_bg_opa(sl, LV_OPA_COVER, LV_PART_INDICATOR);
-    lv_obj_set_style_radius(sl, 5, LV_PART_INDICATOR);
-    lv_obj_set_style_shadow_color(sl, lv_color_hex(COL_ACTIVE), LV_PART_INDICATOR);
-    lv_obj_set_style_shadow_width(sl, 10, LV_PART_INDICATOR);
-    lv_obj_set_style_shadow_opa(sl, 120, LV_PART_INDICATOR);
-    /* knob */
-    lv_obj_set_style_bg_color(sl, lv_color_hex(COL_HILITE), LV_PART_KNOB);
-    lv_obj_set_style_radius(sl, LV_RADIUS_CIRCLE, LV_PART_KNOB);
-    lv_obj_set_style_pad_all(sl, 6, LV_PART_KNOB);
-    lv_obj_set_style_shadow_color(sl, lv_color_hex(COL_ACTIVE), LV_PART_KNOB);
-    lv_obj_set_style_shadow_width(sl, 14, LV_PART_KNOB);
-    lv_obj_set_style_shadow_opa(sl, 210, LV_PART_KNOB);
-    lv_obj_add_event_cb(sl, vol_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
-
-    s_vol_pct = lv_label_create(parent);
-    lv_label_set_text_fmt(s_vol_pct, "%d", VOL_DEFAULT);
-    lv_obj_set_style_text_color(s_vol_pct, lv_color_hex(COL_HILITE), 0);
-    lv_obj_set_pos(s_vol_pct, 240, 400);
-
-    audio_codec_set_volume(VOL_DEFAULT);   /* sync codec to the slider's start value */
-}
-
 static void build_wordmark(lv_obj_t *parent)
 {
+    /* The two O's are tinted mint so they read as a pair of little eyes, and a
+     * short rounded "smile" sits underneath -> the wordmark itself is a tiny
+     * face echoing the big one. (Static: no per-frame redraw, to keep CPU free
+     * for the AEC.) */
     lv_obj_t *wm = lv_label_create(parent);
-    lv_label_set_text(wm, "NOOR");
+    lv_label_set_recolor(wm, true);
+    lv_label_set_text(wm, "N#7CFFA6 OO#R");   /* OO in COL_HILITE, N & R in COL_ACTIVE */
     lv_obj_set_style_text_color(wm, lv_color_hex(COL_ACTIVE), 0);
     lv_obj_set_style_text_font(wm, &ui_font_Font32, 0);
-    lv_obj_set_style_text_letter_space(wm, 4, 0);
-    lv_obj_align(wm, LV_ALIGN_BOTTOM_MID, 2, -12);
+    lv_obj_set_style_text_letter_space(wm, 7, 0);
+    lv_obj_align(wm, LV_ALIGN_BOTTOM_MID, 2, -24);
+
+    lv_obj_t *smile = lv_obj_create(parent);
+    lv_obj_remove_style_all(smile);
+    lv_obj_set_size(smile, 40, 5);
+    lv_obj_set_style_radius(smile, 3, 0);
+    lv_obj_set_style_bg_color(smile, lv_color_hex(COL_HILITE), 0);
+    lv_obj_set_style_bg_opa(smile, LV_OPA_COVER, 0);
+    lv_obj_align(smile, LV_ALIGN_BOTTOM_MID, 2, -13);
 }
 
 void noor_face_create(lv_obj_t *parent)
@@ -481,12 +437,16 @@ void noor_face_create(lv_obj_t *parent)
     lv_obj_set_pos(s_zzz, 236, 96);
     lv_obj_add_flag(s_zzz, LV_OBJ_FLAG_HIDDEN);
 
-    build_volume(parent);     /* bottom volume slider */
     build_wordmark(parent);   /* green "NOOR" at the bottom */
 
-    /* whole screen is the barge-in touch target */
+    /* whole screen is the barge-in touch target (a tap barges in; a top->bottom
+     * swipe is a GESTURE, handled by the shade below, so it won't barge in) */
     lv_obj_add_flag(parent, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(parent, face_click_cb, LV_EVENT_CLICKED, NULL);
+
+    /* pull-down shade menu (volume / personas / hub status), off-screen until
+     * a swipe-down opens it. Wires its own gesture onto this screen. */
+    noor_shade_create(parent);
 
     /* first paint + start the driver */
     apply_state(s_state);

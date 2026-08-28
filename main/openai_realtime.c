@@ -373,3 +373,17 @@ void openai_realtime_interrupt(void)
 
     ESP_LOGI(TAG, "interrupted - listening");
 }
+
+void openai_realtime_refresh_session(void)
+{
+    /* Re-send session.update so the hub re-reads this device's session (the
+     * persona is applied hub-side, keyed by the bearer token; see PROTOCOL.md
+     * §10). Cheap; takes effect on the next turn. No-op until the session is
+     * up -- the initial session.created handshake will configure it anyway. */
+    if (s_ws && esp_websocket_client_is_connected(s_ws) && s_session_ready) {
+        send_session_update();
+        ESP_LOGI(TAG, "session refreshed (persona change)");
+    } else {
+        ESP_LOGW(TAG, "session refresh skipped: not ready yet");
+    }
+}
