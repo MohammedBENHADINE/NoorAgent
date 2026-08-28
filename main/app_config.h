@@ -7,11 +7,25 @@
 #define APP_WIFI_PASSWORD   "CD561124"
 //#define APP_WIFI_PASSWORD   "mnQ8dkeP28"
 
+/* ======== Realtime backend selection ======== */
+/* 1 = local/self-hosted server (va.yasiji.com), 0 = OpenAI cloud.
+ * Both speak the same GA Realtime WebSocket schema (audio/pcma both ways,
+ * server VAD), so only the endpoint URI + bearer token differ. */
+#define USE_LOCAL_REALTIME  1
+
+#if USE_LOCAL_REALTIME
+  /* Self-hosted realtime endpoint. No ?model= query param needed. */
+  #define REALTIME_WS_URI     "wss://va.yasiji.com/api/device/realtime"
+  #define REALTIME_BEARER     "9752adcc091721d09d79f28b6baad87c8c9c1c8a72ad7e7f2ea17863a1e7979d"
+#else
+  /* Model: "gpt-realtime" is the stable alias; you can pin e.g. "gpt-realtime-2.1" */
+  #define OPENAI_REALTIME_MODEL "gpt-realtime"
+  #define REALTIME_WS_URI     "wss://api.openai.com/v1/realtime?model=" OPENAI_REALTIME_MODEL
+  #define REALTIME_BEARER     OPENAI_API_KEY
+#endif
+
 /* ======== OpenAI Realtime API ======== */
 #define OPENAI_API_KEY      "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"
-
-/* Model: "gpt-realtime" is the stable alias; you can pin e.g. "gpt-realtime-2.1" */
-#define OPENAI_REALTIME_MODEL "gpt-realtime"
 
 /* Voices: alloy, ash, ballad, coral, echo, sage, shimmer, verse, marin, cedar */
 #define OPENAI_VOICE        "marin"

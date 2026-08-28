@@ -13,6 +13,7 @@
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/queue.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
@@ -35,6 +36,14 @@ static const char *TAG = "OPENAI_RT";
 #define PLAYER_CHUNK_BYTES FRAME_BYTES         /* player drains 1 item / 20 ms */
 #define MAX_PLAYBACK_LEAD_US (3500 * 1000)     /* keep <=3.5 s queued (queue=256*20ms=5.1s) */
 
+/* Mic uplink is split into two tasks so a slow/jittery network never stalls
+ * the AFE drain (which caused "AFE_VC: ERROR! rb_out slow!!!"). mic_task only
+ * reads the recorder pipeline at real time and hands 100 ms G711A batches to
+ * this queue; send_task does base64 + the (blocking) websocket send. On queue
+ * overflow (network behind) we drop the OLDEST batch to bound uplink latency.
+ * Depth 16 = 1.6 s of jitter absorption. */
+#define MIC_TX_QUEUE_DEPTH 16
+
 /* ---- websocket rx reassembly ---- */
 #define RX_BUF_SIZE (96 * 1024)                /* PSRAM; server JSON events   */
 
@@ -44,6 +53,7 @@ static player_pipeline_handle_t      s_play;
 
 static char    *s_rx_buf;
 static size_t   s_rx_len;
+static QueueHandle_t s_tx_q;                   /* uint8_t* PSRAM batches, mic->send */
 static volatile bool s_session_ready = false;
 static int64_t  s_play_until_us = 0;           /* pacing of player queue      */
 
@@ -224,17 +234,45 @@ static void ws_event_handler(void *arg, esp_event_base_t base, int32_t event_id,
 
 /* ---------------- mic uplink task ---------------- */
 
-static void mic_task(void *arg)
+/* Consumer: base64-encode each queued 100 ms batch and push it to the server.
+ * The websocket send here can block (up to its 5 s timeout) on a slow link,
+ * but that no longer stalls the AFE drain -- it only lets s_tx_q back up, and
+ * mic_task drops the oldest batch once it's full. */
+static void send_task(void *arg)
 {
-    uint8_t *raw = heap_caps_malloc(SEND_RAW_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     /* base64 of 800 B = 1068 B + JSON wrapper */
-    static char msg[1600];
+    static char    msg[1600];
     static uint8_t b64[1200];
 
+    uint8_t *raw;
+    while (1) {
+        if (xQueueReceive(s_tx_q, &raw, portMAX_DELAY) != pdTRUE) continue;
+
+        size_t b64len = 0;
+        if (mbedtls_base64_encode(b64, sizeof(b64), &b64len, raw, SEND_RAW_BYTES) == 0) {
+            b64[b64len] = 0;
+            int n = snprintf(msg, sizeof(msg),
+                             "{\"type\":\"input_audio_buffer.append\",\"audio\":\"%s\"}", b64);
+            if (n > 0 && n < (int)sizeof(msg)) {
+                ws_send_json(msg);
+            }
+        }
+        heap_caps_free(raw);
+    }
+}
+
+/* Producer: drain the recorder pipeline at real time (never blocks on the
+ * network) and enqueue 100 ms G711A batches for send_task. Keeping this task
+ * off the websocket send is what prevents "AFE_VC: rb_out slow!!!". */
+static void mic_task(void *arg)
+{
     recorder_pipeline_run(s_rec);
     player_pipeline_run(s_play);
 
     while (1) {
+        uint8_t *raw = heap_caps_malloc(SEND_RAW_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!raw) { vTaskDelay(pdMS_TO_TICKS(5)); continue; }
+
         int got = 0;
         while (got < SEND_RAW_BYTES) {
             int r = recorder_pipeline_read(s_rec, (char *)raw + got, SEND_RAW_BYTES - got);
@@ -250,16 +288,14 @@ static void mic_task(void *arg)
             noor_face_set_state(NOOR_FACE_IDLE);
         }
 
-        if (!s_session_ready) continue;   /* keep draining mic, send nothing */
+        if (!s_session_ready) { heap_caps_free(raw); continue; }  /* keep draining, send nothing */
 
-        size_t b64len = 0;
-        if (mbedtls_base64_encode(b64, sizeof(b64), &b64len, raw, SEND_RAW_BYTES) != 0) continue;
-        b64[b64len] = 0;
-
-        int n = snprintf(msg, sizeof(msg),
-                         "{\"type\":\"input_audio_buffer.append\",\"audio\":\"%s\"}", b64);
-        if (n > 0 && n < (int)sizeof(msg)) {
-            ws_send_json(msg);
+        /* Hand off to send_task. If it's behind (queue full), drop the oldest
+         * batch so uplink latency stays bounded rather than growing unbounded. */
+        if (xQueueSend(s_tx_q, &raw, 0) != pdTRUE) {
+            uint8_t *stale;
+            if (xQueueReceive(s_tx_q, &stale, 0) == pdTRUE) heap_caps_free(stale);
+            if (xQueueSend(s_tx_q, &raw, 0) != pdTRUE) heap_caps_free(raw);
         }
     }
 }
@@ -275,11 +311,10 @@ void openai_realtime_start(void)
     s_play = player_pipeline_open();
     assert(s_rec && s_play);
 
-    static char headers[256];
-    snprintf(headers, sizeof(headers), "Authorization: Bearer %s\r\n", OPENAI_API_KEY);
+    static char headers[512];
+    snprintf(headers, sizeof(headers), "Authorization: Bearer %s\r\n", REALTIME_BEARER);
 
-    static char uri[128];
-    snprintf(uri, sizeof(uri), "wss://api.openai.com/v1/realtime?model=%s", OPENAI_REALTIME_MODEL);
+    static const char *uri = REALTIME_WS_URI;
 
     esp_websocket_client_config_t cfg = {
         .uri = uri,
@@ -296,7 +331,13 @@ void openai_realtime_start(void)
     esp_websocket_register_events(s_ws, WEBSOCKET_EVENT_ANY, ws_event_handler, NULL);
     ESP_ERROR_CHECK(esp_websocket_client_start(s_ws));
 
-    xTaskCreatePinnedToCore(mic_task, "mic_uplink", 8192, NULL, 10, NULL, 1);
+    s_tx_q = xQueueCreate(MIC_TX_QUEUE_DEPTH, sizeof(uint8_t *));
+    assert(s_tx_q);
+
+    /* mic_task on core 1 (real-time AFE drain); send_task on core 0 (blocking
+     * TLS writes) so a stalled send can't compete with the mic drain. */
+    xTaskCreatePinnedToCore(mic_task,  "mic_uplink", 8192, NULL, 10, NULL, 1);
+    xTaskCreatePinnedToCore(send_task, "mic_send",   8192, NULL, 9,  NULL, 0);
     ESP_LOGI(TAG, "started: %s", uri);
 }
 
@@ -307,10 +348,15 @@ void openai_realtime_interrupt(void)
      * the flush below (that was the "resumes after ~1 s" bug). Cleared again
      * on response.created / speech_started. */
     s_drop_audio = true;
+    bool was_active = s_response_active;   /* capture before we clear it below */
     s_response_active = false;
 
-    /* a) tell the model to stop generating the current reply */
-    ws_send_json("{\"type\":\"response.cancel\"}");
+    /* a) tell the model to stop generating the current reply -- but only if one
+     * is actually in flight, else the server replies response_cancel_not_active
+     * and it just clutters the logs. */
+    if (was_active) {
+        ws_send_json("{\"type\":\"response.cancel\"}");
+    }
 
     /* b) drop any of its speech already queued -> speaker silent immediately */
     if (s_play) {

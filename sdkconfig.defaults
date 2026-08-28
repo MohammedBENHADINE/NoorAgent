@@ -17,3 +17,9 @@ CONFIG_FREERTOS_HZ=1000
 CONFIG_FREERTOS_ENABLE_BACKWARD_COMPATIBILITY=y
 CONFIG_LWIP_HOOK_IP6_INPUT_NONE=y
 CONFIG_MBEDTLS_ECP_FIXED_POINT_OPTIM=y
+# WebSocket handshake header buffer. Default 1024 B overflows on the local
+# realtime server (Caddy/Cloudflare) whose 101 upgrade carries a large block of
+# browser security headers (CSP, Report-To, Permissions-Policy, ...), causing
+# "transport_ws: Error read response for Upgrade header". OpenAI's endpoint is
+# small enough to fit 1024; the self-hosted one is not.
+CONFIG_WS_BUFFER_SIZE=4096
